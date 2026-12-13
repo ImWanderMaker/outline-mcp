@@ -4,7 +4,7 @@
 
 | 프로젝트 | 담당 기능 | 접근 설정 |
 |---|---|---|
-| [Outline Agent Bridge](bridge/) | REST API를 통한 조회, 승인된 문서 작업, 업무 상태와 잠금 관리 | 비공개 |
+| [Outline Agent Bridge](bridge/) | REST API를 통한 조회, 승인된 문서 작업, [첨부파일 관리](bridge/#attachments), 업무 상태와 잠금 관리 | 비공개 |
 | [Outline Event Gateway](gateway/) | 서명된 웹훅 검증, 30초 대기, 최신 본문 비교와 MCP Events 전송 | 외부 웹훅 수신 허용, 관리와 구독은 소유자 전용 |
 
 ## 시작하기
@@ -15,7 +15,7 @@
 4. 자동 호출이 필요하면 Gateway에 Outline 웹훅을 연결하고 에이전트 대화에서 `outline.instructions_changed`를 한 번 구독합니다.
 
 ```sh
-(cd bridge && node test.mjs && node dot-test.mjs && npm run build)
+(cd bridge && node test.mjs && node dot-test.mjs && node attachment-test.mjs && npm run build)
 (cd gateway && node test.mjs && npm run build)
 ```
 

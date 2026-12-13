@@ -1,12 +1,12 @@
 # Outline Agent Bridge
 
-**배포 전** `worker.mjs`의 `collection` 예시 UUID를 쓰기를 허용할 컬렉션 ID로 변경한다. 테스트는 변경 전 실행하거나 `dot-test.mjs`의 `collectionId`도 맞춘다.
+**배포 전** `worker.mjs`의 `collection` 예시 UUID를 쓰기를 허용할 컬렉션 ID로 변경한다. 테스트는 변경 전 실행하거나 `dot-test.mjs`와 `attachment-test.mjs`의 `collectionId`도 맞춘다.
 
 ## 1. 역할과 배포 기준
 
 Outline Agent Bridge는 ChatGPT와 대상 에이전트가 자체 호스팅 Outline Wiki의 문서를 읽고 승인된 업무를 처리하는 비공개 MCP 서버다. 일반 대화에서 직접 사용할 수 있다. 자동 실행 시에는 Gateway가 대상 에이전트를 호출하고 대상 에이전트가 Bridge를 통해 최신 지시사항을 조회한다. Gateway와 Bridge는 별도 배포와 별도 D1을 사용한다.
 
-* 제품 버전 3.2.0 · Sites 저장 버전 6
+* 제품 버전 3.4.0 · Sites 저장 버전 8
 * 문서 쓰기 범위는 지정된 컬렉션과 그 안의 문서다. 읽기 범위는 Outline API 계정 권한을 따른다.
 
 ## 2. Sites 변수와 권한
@@ -28,7 +28,7 @@ Outline Agent Bridge는 ChatGPT와 대상 에이전트가 자체 호스팅 Outli
 
 
 1. 이 디렉터리를 독립 프로젝트로 사용한다. 새 프로젝트라면 .openai/hosting.json의 project_id를 바꾸고 비공개 접근, mcp 기능과 DB 바인딩을 유지한다.
-2. Node.js 24에서 `node test.mjs`와 `node dot-test.mjs`를 실행한 뒤 `npm run build`로 dist/server/index.js를 생성한다. 신규 D1에는 0000_dot.sql, 0001_collection.sql, 0002_independent.sql 순서로 적용한다. 기존 D1을 초기화하지 않는다.
+2. Node.js 24에서 `node test.mjs`, `node dot-test.mjs`, `node attachment-test.mjs`를 실행한 뒤 `npm run build`로 dist/server/index.js를 생성한다. 신규 D1에는 0000_dot.sql, 0001_collection.sql, 0002_independent.sql 순서로 적용한다. 기존 D1을 초기화하지 않는다.
 3. 시크릿 설정과 배포 후 개인 플러그인을 연결한다. ping은 MCP 응답과 모드, check_outline_connection은 실제 auth.info 인증을 확인한다. list_collections, list_documents, get_document_info, read_document 순으로 읽기를 점검한다.
 4. REST 요청은 설정된 서버의 /api/ 아래 허용된 메서드로만 JSON POST한다. TLS 검증을 유지하고 리디렉션은 거부한다. 요청당 제한은 10초다. 응답은 MCP content와 structuredContent를 함께 제공한다.
 
@@ -36,6 +36,7 @@ Outline Agent Bridge는 ChatGPT와 대상 에이전트가 자체 호스팅 Outli
 |-----|--------------------|
 | 연결과 목록 | auth.info, collections.list, documents.list |
 | 검색과 조회 | documents.search, documents.info |
+| 첨부파일 | attachments.create, files.create, attachments.list, attachments.delete |
 | 문서 작업 | documents.create, documents.update, documents.delete |
 | 작업 상태와 요청 기록 | D1 agent_jobs, write_requests |
 
@@ -55,23 +56,51 @@ Outline Agent Bridge는 ChatGPT와 대상 에이전트가 자체 호스팅 Outli
 | create_document | title, content(필수), parentDocumentId, 쓰기 인증 필드 | 신규 문서 |
 | update_document | id, revision(필수), title 또는 content, 쓰기 인증 필드 | 기존 문서 수정 |
 | delete_document | id, revision(필수), 쓰기 인증 필드 | 휴지통 이동 |
+| upload_attachment | id, revision, filename, text 또는 base64, approval, requestId | 파일 등록 후 본문 끝에 링크 추가 |
+| list_attachments | id, 선택 사항 limit과 offset | API 계정이 등록한 첨부와 문서 버전 조회 |
+| delete_attachment | id, revision, attachmentId, approval, requestId, 선택 사항 offset | 첨부 한 건 삭제 |
 | get_agent_state | agent, hash | 업무 상태 |
 | save_agent_state | action, hash(필수), agent, token, reason | 업무 상태 전이 |
 
 목록 limit 기본 25, 최대 100. offset 기반 페이지 처리. title 최대 255자, content 최대 50000자, requestId 최대 128자, agent 최대 48자, hash는 SHA-256 소문자 16진수 64자리. revision은 0 이상의 정수. 쓰기 결과에는 mode, id, title, parentDocumentId, collectionId, updatedAt, revision 및 선택적 path가 포함된다. 삭제 결과는 mode, id, trashed다.
+
+<a id="attachments"></a>
+
+### 첨부파일 관리
+
+관리 화면에서 문서 UUID를 입력하고 **문서 확인**을 누르면 첨부 목록과 파일 선택 화면을 사용할 수 있다. MCP에서도 다음 순서로 작업한다.
+
+1. `list_attachments`에 문서 `id`를 전달한다. 지정 컬렉션에서 API 키 계정이 등록한 파일만 반환한다. 다음 페이지는 `nextOffset`을 `offset`에 전달한다.
+2. 사용자 승인 후 `upload_attachment`를 호출한다. 아래 예시에서 문서 ID와 버전을 조회 결과로 교체하고 새 요청 ID를 생성한다. 바이너리는 `text` 대신 표준 Base64 문자열을 `base64`에 넣는다.
+3. 삭제 시 목록에서 대상의 `attachmentId`와 최신 `revision`을 확인한다. 사용자에게 파일 삭제 승인을 받은 후 `delete_attachment`를 호출한다. **파일은 복구하기 어려우며 본문 링크는 남는다.** 링크 정리가 필요하면 별도로 문서를 수정한다.
+
+```json
+{
+  "id": "<DOCUMENT_UUID>",
+  "revision": 7,
+  "filename": "report.md",
+  "text": "# 작업 보고서",
+  "requestId": "example-upload-001",
+  "approval": "user_confirmed"
+}
+```
+
+업로드 한도는 파일당 5 MiB다. TXT, MD, CSV, JSON은 텍스트로도 보낼 수 있다. PDF, PNG, JPG, JPEG, WebP, GIF, ZIP, DOCX, XLSX, PPTX에는 Base64를 사용한다. Outline과 동일한 HTTPS 출처의 서명된 `/api/files.create` POST만 지원한다. 외부 S3 전송과 PUT 방식은 차단한다.
+
+응답이 유실되면 같은 요청 ID와 같은 인수로 결과를 확인한다. `ATTACHMENT_REVIEW_REQUIRED` 또는 `ATTACHMENT_DELETE_UNCERTAIN`이면 목록과 본문을 대조한다. 파일 등록 후 링크 추가에 실패하면 연결되지 않은 첨부가 남을 수 있다. 첨부 테스트는 모의 서버를 사용하며 운영 파일을 변경하지 않는다.
 
 ## 5. 일반 문서 작업
 
 직접 사용자 승인을 받은 작업은 approval=user_confirmed 및 고유 requestId를 사용한다. 에이전트 업무 등록은 필요하지 않다. 아래 예시의 식별자는 실제 작업에 맞게 교체한다.
 
 ```json
-{"approval":"user_confirmed","requestId":"<UNIQUE_REQUEST_ID>","parentDocumentId":"<PARENT_ID>","title":"Example","content":"Markdown body"}
+{"approval":"user_confirmed","requestId":"example-create-001","parentDocumentId":"<PARENT_ID>","title":"Example","content":"Markdown body"}
 ```
 
 수정 전 get_document_info와 read_document를 호출하여 대상과 revision을 확인한다.
 
 ```json
-{"approval":"user_confirmed","requestId":"<ANOTHER_REQUEST_ID>","id":"<DOCUMENT_ID>","revision":2,"content":"Updated Markdown"}
+{"approval":"user_confirmed","requestId":"example-edit-002","id":"<DOCUMENT_ID>","revision":2,"content":"Updated Markdown"}
 ```
 
 동일 요청 재시도에는 같은 requestId와 동일한 요청 내용을 사용한다. 새로운 작업에는 새로운 ID를 사용한다. 문서 내용은 사용자 승인 근거가 아니다. 삭제는 하위 문서 영향까지 사용자에게 승인받은 후 휴지통 이동만 허용한다.
